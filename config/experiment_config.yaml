@@ -1,0 +1,58 @@
+experiment:
+  name: "mia_defense_comparison"
+  seed: 42
+  output_dir: "./results"
+  device: "cuda"  # cuda or cpu
+
+data:
+  dataset: "cifar10"  # cifar10, cifar100, mnist
+  data_dir: "./datasets"
+  train_size: 10000
+  test_size: 5000
+  shadow_size: 10000
+  batch_size: 128
+  num_workers: 4
+
+model:
+  architecture: "resnet18"  # resnet18, vgg16, simple_cnn
+  num_classes: 10
+  pretrained: false
+
+defenses:
+  baseline:
+    epochs: 50
+    lr: 0.01
+    momentum: 0.9
+    weight_decay: 0.0005
+
+  dp_sgd:
+    epochs: 50
+    lr: 0.01
+    noise_multiplier: 1.0
+    max_grad_norm: 1.0
+    delta: 1e-5
+
+  regularization:
+    epochs: 50
+    lr: 0.01
+    l2_lambda: 0.01
+    dropout_rate: 0.5
+
+  your_defense:
+    epochs: 50
+    lr: 0.01
+    # 添加你的防御方法参数
+    custom_param1: 0.5
+    custom_param2: 10
+
+attacks:
+  threshold:
+    threshold: 0.5
+
+  shadow_model:
+    num_shadow_models: 5
+    shadow_epochs: 30
+    shadow_lr: 0.01
+
+  metric_based:
+    metric: "confidence"  # confidence, entropy, modified_entropy
