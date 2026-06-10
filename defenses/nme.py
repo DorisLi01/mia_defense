@@ -30,13 +30,13 @@ class NMELoss(nn.Module):
 
         return total_loss
 
-def apply_nme_defense(ddpm_model, erasure_strength=0.5):
+def apply_nme_defense(ddpm_model, erasure_strength=0.05):
     """
     应用NME防御到DDPM模型
 
     Args:
         ddpm_model: DDPM模型
-        erasure_strength: 擦除强度（默认0.5，极限防御）
+        erasure_strength: 擦除强度（默认0.05，降低FID但保持防御）
 
     Returns:
         defended_model: 添加了防御的模型

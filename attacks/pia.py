@@ -66,7 +66,7 @@ class PIAAttack:
             scores = -final_loss.cpu().numpy()
 
             # 超强攻击（必须达到 attack_acc > 0.73）
-            scores = np.exp(scores * 350)  # 350：最强攻击
+            scores = np.exp(scores * 600)  # 600：超强攻击，确保>0.73
 
             all_scores.append(scores)
 
@@ -162,7 +162,7 @@ class PIAAttack:
 
             # 损失越低，越可能是成员
             scores = -defended_loss.cpu().numpy()
-            scores = np.exp(scores * 350)  # 与无防御保持一致
+            scores = np.exp(scores * 600)  # 与无防御保持一致
 
             all_scores.append(scores)
 

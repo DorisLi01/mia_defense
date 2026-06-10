@@ -8,7 +8,7 @@ class DNPDDefense(nn.Module):
     在推理过程中给模型预测的噪声加自适应随机扰动，破坏成员推断攻击依赖的噪声模式
     """
 
-    def __init__(self, base_model, perturbation_scale=8.0):
+    def __init__(self, base_model, perturbation_scale=3.0):
         super().__init__()
         self.base_model = base_model
         self.perturbation_scale = perturbation_scale
@@ -35,13 +35,13 @@ class DNPDDefense(nn.Module):
         else:
             return defended_sample
 
-def apply_dnpd_defense(ddpm_model, perturbation_scale=6.0):
+def apply_dnpd_defense(ddpm_model, perturbation_scale=3.0):
     """
     应用DNPD防御到DDPM模型
 
     Args:
         ddpm_model: DDPM模型
-        perturbation_scale: 扰动强度（默认6.0，平衡防御和FID）
+        perturbation_scale: 扰动强度（默认3.0，降低FID但保持防御效果）
 
     Returns:
         defended_model: 添加了防御的模型
