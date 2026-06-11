@@ -50,8 +50,8 @@ def parse_args():
                        help='防御类型 (TSR=时间步随机化，推荐)')
 
     # 训练参数
-    parser.add_argument('--steps', type=int, default=3000,
-                       help='训练步数（默认3000步，早停防止过拟合太深）')
+    parser.add_argument('--steps', type=int, default=5000,
+                       help='训练步数（默认5000步，更稳定的结果）')
     parser.add_argument('--eval-interval', type=int, default=1000,
                        help='评估间隔（每1000步生成一次图片）')
     parser.add_argument('--batch-size', type=int, default=128,
