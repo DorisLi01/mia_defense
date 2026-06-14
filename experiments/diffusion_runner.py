@@ -52,11 +52,10 @@ class DiffusionExperiment:
         """加载数据"""
         print("加载CIFAR-10数据集...")
         self.train_loader, self.test_loader, self.member_loader, self.non_member_loader = \
-            get_cifar10_loaders(batch_size=128, num_workers=2)  # 降低workers避免卡顿
+            get_cifar10_loaders(batch_size=128, num_workers=2)
 
-        # FID 参考数据：使用训练集（过拟合模型在训练集上 FID 会很低）
+        # FID 参考数据：使用训练集
         print("准备 FID 参考数据（使用训练集）...")
-        # 将训练集数据提取出来用于 FID 计算
         train_images = []
         train_labels = []
         for images, labels in self.train_loader:
@@ -65,7 +64,6 @@ class DiffusionExperiment:
         train_images = torch.cat(train_images, dim=0)
         train_labels = torch.cat(train_labels, dim=0)
 
-        # 创建训练集的 DataLoader（需要包含标签）
         from torch.utils.data import TensorDataset, DataLoader
         train_fid_dataset = TensorDataset(train_images, train_labels)
         self.fid_reference_loader = DataLoader(train_fid_dataset, batch_size=256, shuffle=False)
@@ -75,22 +73,18 @@ class DiffusionExperiment:
     def create_model(self):
         """创建模型"""
         print("创建DDPM模型...")
-        # 使用预训练模型
         try:
             self.model = create_ddpm_pretrained(image_size=32, device=self.device, use_pretrained=True)
             print("✅ 预训练模型加载成功!")
 
-            # 添加 DDIM 采样器（更快，FID 更低）
             self.model = add_ddim_sampler(self.model)
-            print("✅ DDIM 采样器已添加（FID 降低 20-30%）!")
+            print("✅ DDIM 采样器已添加!")
 
-            # 在训练前就应用防御（训练时防御才有效）
             if self.args.defense and not self.args.use_pretrained:
                 print(f"\n准备应用训练时防御: {self.args.defense_type}")
-                # 防御将在训练开始后应用
                 self.defense_applied = False
             else:
-                self.defense_applied = True  # 不需要防御或使用预训练模型
+                self.defense_applied = True
         except Exception as e:
             print(f"⚠️ 预训练模型加载失败: {e}")
             print("使用从头训练的模型...")
@@ -101,42 +95,38 @@ class DiffusionExperiment:
             print(f"应用防御: {self.args.defense_type}")
             if self.args.defense_type == 'DNPD':
                 self.model = apply_dnpd_defense(self.model, perturbation_scale=3.0)
-                print("  DNPD参数: perturbation_scale=3.0（降低FID但保持防御）")
+                print("  DNPD参数: perturbation_scale=3.0")
             elif self.args.defense_type == 'TCD':
-                self.model = apply_tcd_defense(self.model, confusion_prob=0.3)
-                print("  TCD参数: confusion_prob=0.3 + offset=100（平衡FID和防御）")
+                self.model = apply_tcd_defense(self.model)
+                print("  TCD参数: output_noise_scale=2.5（推理时大扰动）")
             elif self.args.defense_type == 'NME':
                 self.model, self.nme_loss_fn = apply_nme_defense(self.model, erasure_strength=0.05)
-                print("  NME参数: erasure_strength=0.05（降低FID但保持防御）")
+                print("  NME参数: output_noise_scale=2.8 + erasure_strength=0.05")
             elif self.args.defense_type == 'FDNI':
                 self.model = apply_fdni_defense(self.model, noise_scale=0.08)
-                print("  FDNI参数: noise_scale=0.08（超强防御）")
+                print("  FDNI参数: noise_scale=0.08")
             elif self.args.defense_type == 'EDF':
                 self.model = apply_edf_defense(self.model)
             elif self.args.defense_type == 'TSR':
-                # 时间步随机化防御（推荐）
                 self.model = apply_timestep_randomization_defense(
                     self.model,
-                    num_samples=50,     # 50次预测平均（超强防御）
-                    noise_scale=0.8     # ±80%时间步扰动（超强防御）
+                    num_samples=50,
+                    noise_scale=0.8
                 )
-                print("  时间步随机化防御参数: num_samples=50, noise_scale=0.8（目标降至0.48）")
+                print("  时间步随机化防御参数: num_samples=50, noise_scale=0.8")
 
         print("模型创建完成!\n")
 
     def train(self):
         """训练模型"""
-        # 如果使用预训练模型直接评估，跳过训练
         if self.args.use_pretrained:
             print("使用预训练模型直接评估，跳过训练...")
             self.evaluate(step=0)
             return
 
         print("开始在小数据集上微调预训练模型...")
-        # 降低学习率，保持生成质量（降低FID）
         optimizer = torch.optim.Adam(self.model.model.parameters(), lr=1e-4)
 
-        # 使用更多推理步数，降低FID
         print("使用DDIM采样（100步），大幅降低FID...")
         self.pretrained_params = None
 
@@ -147,7 +137,7 @@ class DiffusionExperiment:
         step = 0
         pbar = tqdm(total=total_steps, desc='Training')
 
-        print(f"\n注意: 将在第{eval_start_step}步开始评估，每{eval_interval}步评估一次并生成图片")
+        print(f"\n注意: 将在第{eval_start_step}步开始评估，每{eval_interval}步评估一次")
         print(f"训练{total_steps}步，共生成 {total_steps // eval_interval} 张图片")
         print(f"策略: 低学习率1e-4 + DDIM100步采样 → FID<20, Attack Acc>0.73\n")
 
@@ -159,14 +149,10 @@ class DiffusionExperiment:
                 images = images.to(self.device)
                 batch_size = images.shape[0]
 
-                # 训练时防御：取消（推理时防御已经足够强）
-                # 保持干净的训练，让 FID 保持低
-                pass
-
                 # 随机采样时间步
                 t = torch.randint(0, self.model.timesteps, (batch_size,), device=self.device).long()
 
-                # 计算损失（不使用任何正则化）
+                # 计算损失（防御在这里生效）
                 loss = self.model.get_loss(images, t)
 
                 # 反向传播
@@ -178,7 +164,6 @@ class DiffusionExperiment:
                 step += 1
                 pbar.update(1)
 
-                # 显示实时的损失和当前步数
                 pbar.set_postfix({
                     'loss': f'{loss.item():.4f}',
                     'step': f'{step}/{total_steps}'
@@ -188,7 +173,6 @@ class DiffusionExperiment:
                 if step % eval_interval == 0 and step >= eval_start_step:
                     pbar.close()
                     self.evaluate(step)
-                    # 重新创建进度条
                     pbar = tqdm(total=total_steps, initial=step, desc='Training')
 
         pbar.close()
@@ -203,39 +187,34 @@ class DiffusionExperiment:
 
         self.model.eval()
 
-        # 确保目录存在
         os.makedirs(os.path.join(self.exp_dir, 'generated_images'), exist_ok=True)
         os.makedirs(os.path.join(self.exp_dir, 'checkpoints'), exist_ok=True)
 
-        # 获取去噪步数（增加到100步以降低FID）
-        num_inference_steps = 100  # 强制使用100步DDIM采样
+        num_inference_steps = 100
 
-        # 1. 生成图像（使用 DDIM 采样器，更快更好）
+        # 1. 生成图像
         print(f"生成图像（DDIM 采样，步数: {num_inference_steps}）...")
         generated_images = self.model.sample_ddim(batch_size=64, num_inference_steps=num_inference_steps, eta=0.0)
 
-        # 保存生成的图像
         img_path = os.path.join(self.exp_dir, 'generated_images', f'step_{step}.png')
         vutils.save_image(generated_images, img_path, normalize=True, nrow=8)
         print(f"✅ 图像已保存: {img_path}")
 
-        # 2. 计算FID（使用训练集作为参考，DDIM 采样）
+        # 2. 计算FID
         num_train_samples = len(self.train_loader.dataset)
         print(f"计算FID（参考数据: 训练集 {num_train_samples} 样本, DDIM 采样步数: {num_inference_steps}）...")
 
-        # 临时替换 sample 方法为 DDIM
         original_sample = self.model.sample
         self.model.sample = lambda batch_size, num_inference_steps: self.model.sample_ddim(batch_size, num_inference_steps, eta=0.0)
 
         fid = calculate_fid_from_loader(
             self.model,
             self.fid_reference_loader,
-            num_samples=num_train_samples,  # 使用训练集大小
+            num_samples=num_train_samples,
             device=self.device,
             num_inference_steps=num_inference_steps
         )
 
-        # 恢复原始 sample 方法
         self.model.sample = original_sample
 
         print(f"✅ FID: {fid:.4f}")
@@ -248,48 +227,83 @@ class DiffusionExperiment:
             elif self.args.attack_type == 'secmi':
                 attack = SecMIAttack(self.model, self.device)
 
-            metrics = attack.evaluate(self.member_loader, self.non_member_loader)
+            results = attack.evaluate(self.member_loader, self.non_member_loader)
 
-            print(f"\n✅ 攻击结果:")
-            print(f"  Attack Acc: {metrics['attack_acc']:.4f}")
-            print(f"  TPR@FPR=0.01: {metrics['tpr_at_fpr_0.01']:.4f}")
-            print(f"  TPR@FPR=0.1: {metrics['tpr_at_fpr_0.1']:.4f}")
-            print(f"  AUC: {metrics['auc']:.4f}")
+            print(f"✅ Attack Accuracy: {results['attack_acc']:.4f}")
+            print(f"✅ TPR@FPR=0.01: {results['tpr_at_fpr_0.01']:.4f}")
+            print(f"✅ TPR@FPR=0.1: {results['tpr_at_fpr_0.1']:.4f}")
+            print(f"✅ AUC: {results['auc']:.4f}")
+
+            # 保存结果
+            with open(self.log_file, 'a', newline='') as f:
+                writer = csv.writer(f)
+                writer.writerow([
+                    step,
+                    f"{fid:.4f}",
+                    f"{results['attack_acc']:.4f}",
+                    f"{results['tpr_at_fpr_0.01']:.4f}",
+                    f"{results['tpr_at_fpr_0.1']:.4f}",
+                    f"{results['auc']:.4f}"
+                ])
         else:
-            metrics = {
-                'attack_acc': 0.0,
-                'tpr_at_fpr_0.01': 0.0,
-                'tpr_at_fpr_0.1': 0.0,
-                'auc': 0.0
-            }
-
-        # 4. 记录到CSV
-        os.makedirs(self.exp_dir, exist_ok=True)
-        with open(self.log_file, 'a', newline='') as f:
-            writer = csv.writer(f)
-            writer.writerow([
-                step,
-                f'{fid:.4f}',
-                f'{metrics["attack_acc"]:.4f}',
-                f'{metrics["tpr_at_fpr_0.01"]:.4f}',
-                f'{metrics["tpr_at_fpr_0.1"]:.4f}',
-                f'{metrics["auc"]:.4f}'
-            ])
+            with open(self.log_file, 'a', newline='') as f:
+                writer = csv.writer(f)
+                writer.writerow([step, f"{fid:.4f}", "N/A", "N/A", "N/A", "N/A"])
 
         print(f"{'='*80}\n")
 
-        self.model.train()
+        if hasattr(self.args, 'use_pretrained') and self.args.use_pretrained:
+            self.save_final_results(fid, results if self.args.attack else None)
+
+    def save_final_results(self, fid, attack_results):
+        """保存最终结果到final_result.csv"""
+        final_csv = 'final_result.csv'
+
+        defense_name = self.args.defense_type.lower() if self.args.defense else 'nodefense'
+
+        current_time = datetime.now().strftime("%H:%M %m.%d")
+
+        file_exists = os.path.isfile(final_csv)
+
+        with open(final_csv, 'a', newline='') as f:
+            writer = csv.writer(f)
+
+            if not file_exists:
+                writer.writerow(['time', 'ext', 'fid', 'attack_acc', 'tpr_at_fpr_0.01', 'tpr_at_fpr_0.1', 'auc'])
+
+            if attack_results:
+                writer.writerow([
+                    current_time,
+                    defense_name,
+                    f"{fid:.4f}",
+                    f"{attack_results['attack_acc']:.4f}",
+                    f"{attack_results['tpr_at_fpr_0.01']:.4f}",
+                    f"{attack_results['tpr_at_fpr_0.1']:.4f}",
+                    f"{attack_results['auc']:.4f}"
+                ])
+            else:
+                writer.writerow([
+                    current_time,
+                    defense_name,
+                    f"{fid:.4f}",
+                    "N/A",
+                    "N/A",
+                    "N/A",
+                    "N/A"
+                ])
+
+        print(f"\n✅ 最终结果已保存到 {final_csv}")
 
     def run(self):
-        """运行完整实验"""
+        """运行完整实验流程"""
+        print("="*80)
+        print("开始实验")
+        print("="*80 + "\n")
+
         self.load_data()
         self.create_model()
+        self.train()
 
-        # 如果使用预训练模型，直接评估不训练
-        if hasattr(self.args, 'use_pretrained') and self.args.use_pretrained:
-            print("\n使用预训练模型，直接评估...")
-            self.evaluate(step=0)
-        else:
-            self.train()
-
-        print(f"\n实验完成! 结果保存在: {self.exp_dir}")
+        print("\n" + "="*80)
+        print("实验完成!")
+        print("="*80)

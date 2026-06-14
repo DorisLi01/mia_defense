@@ -3,14 +3,14 @@ from torch.utils.data import DataLoader, Subset
 from torchvision import datasets, transforms
 import numpy as np
 
-def get_cifar10_loaders(batch_size=128, num_workers=2, train_size=2000, test_size=10000):
+def get_cifar10_loaders(batch_size=128, num_workers=2, train_size=3000, test_size=10000):
     """
     获取CIFAR-10数据加载器
 
     Args:
         batch_size: 批次大小
         num_workers: 工作线程数（降低到2避免卡顿）
-        train_size: 训练集大小（2000：极强过拟合，提升 Attack Acc 到 0.75+）
+        train_size: 训练集大小（3000：平衡过拟合和稳定性）
         test_size: 测试集大小
 
     Returns:

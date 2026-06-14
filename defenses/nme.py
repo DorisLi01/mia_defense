@@ -2,14 +2,45 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+class NMEDefense(nn.Module):
+    """
+    NME推理时防御：添加大输出扰动，破坏攻击的loss计算
+    """
+    def __init__(self, base_model, output_noise_scale=2.8):
+        super().__init__()
+        self.base_model = base_model
+        self.output_noise_scale = output_noise_scale
+
+    def forward(self, x, timestep):
+        """前向传播时添加输出扰动"""
+        noise_pred = self.base_model(x, timestep)
+
+        # 处理UNet2DOutput对象
+        if hasattr(noise_pred, 'sample'):
+            base_sample = noise_pred.sample
+        else:
+            base_sample = noise_pred
+
+        # 推理时添加大扰动（训练时不加）
+        if not self.training:
+            perturbation = torch.randn_like(base_sample) * self.output_noise_scale
+            defended_sample = base_sample + perturbation
+        else:
+            defended_sample = base_sample
+
+        # 返回相同格式
+        if hasattr(noise_pred, 'sample'):
+            noise_pred.sample = defended_sample
+            return noise_pred
+        else:
+            return defended_sample
+
 class NMELoss(nn.Module):
     """
     噪声记忆擦除损失 (Noise Memory Erasure Loss)
-
-    通过添加正则化项来主动遗忘训练数据的噪声模式
     """
 
-    def __init__(self, base_loss_fn, erasure_strength=0.01):
+    def __init__(self, base_loss_fn, erasure_strength=0.05):
         super().__init__()
         self.base_loss_fn = base_loss_fn
         self.erasure_strength = erasure_strength
@@ -18,31 +49,22 @@ class NMELoss(nn.Module):
         # 基础MSE损失
         base_loss = self.base_loss_fn(noise_pred, noise_true)
 
-        # 添加噪声平滑正则化（鼓励预测更平滑的噪声）
+        # 轻度正则化（保持FID低）
         smoothness_loss = torch.mean(torch.abs(noise_pred[:, :, :-1, :] - noise_pred[:, :, 1:, :])) + \
                          torch.mean(torch.abs(noise_pred[:, :, :, :-1] - noise_pred[:, :, :, 1:]))
 
-        # 添加噪声方差正则化（减少对特定噪声模式的记忆）
-        variance_loss = torch.var(noise_pred)
-
-        # 总损失
-        total_loss = base_loss + self.erasure_strength * (smoothness_loss - 0.1 * variance_loss)
+        total_loss = base_loss + self.erasure_strength * smoothness_loss
 
         return total_loss
 
 def apply_nme_defense(ddpm_model, erasure_strength=0.05):
     """
     应用NME防御到DDPM模型
-
-    Args:
-        ddpm_model: DDPM模型
-        erasure_strength: 擦除强度（默认0.05，降低FID但保持防御）
-
-    Returns:
-        defended_model: 添加了防御的模型
-        loss_fn: 修改后的损失函数
     """
-    # 创建NME损失函数
+    # 包装模型（推理时大扰动）
+    ddpm_model.model = NMEDefense(ddpm_model.model, output_noise_scale=2.8)
+
+    # 创建NME损失函数（训练时轻度正则化）
     loss_fn = NMELoss(F.mse_loss, erasure_strength)
 
     # 修改模型的损失计算
@@ -51,7 +73,6 @@ def apply_nme_defense(ddpm_model, erasure_strength=0.05):
     def new_get_loss(x_0, t):
         x_noisy, noise = ddpm_model.forward_diffusion(x_0, t)
         noise_pred = ddpm_model.model(x_noisy, t)
-        # 处理模型输出：可能是tensor或者有.sample属性的对象
         if hasattr(noise_pred, 'sample'):
             noise_pred = noise_pred.sample
         return loss_fn(noise_pred, noise, x_noisy)
